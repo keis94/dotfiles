@@ -54,18 +54,44 @@ ensure_symlink () {
   fi
 
   # If the target already exists (but isn't a symlink), back it up or delete it first.
+  local runner=()
+  ((with_sudo)) && runner=(sudo)
+
   if [[ -e "$dest" && ! -L "$dest" ]]; then
     echo "Warning: $dest already exists. Backing up to $dest.bak"
-    mv "$dest" "${dest}.bak"
+    "${runner[@]}" mv "$dest" "${dest}.bak"
   fi
 
-  mkdir -p "$(dirname "$dest")"
-  if ((with_sudo)); then
-    sudo ln -sfn "$src" "$dest"
-  else
-    ln -sfn "$src" "$dest"
-  fi
+  "${runner[@]}" mkdir -p "$(dirname "$dest")"
+  "${runner[@]}" ln -sfn "$src" "$dest"
   info_log "Linked: $dest -> $src"
+}
+
+disable_unit () {
+  # Skips units that are missing or already disabled.
+  (($#)) || return 0
+
+  local scope=()
+  if [[ "$1" == "--user" ]]; then
+    scope=(--user)
+    shift
+  fi
+
+  local unit
+  for unit in "$@"; do
+    if ! systemctl "${scope[@]}" list-unit-files "$unit" >/dev/null 2>&1; then
+      continue
+    fi
+    if [[ "$(systemctl "${scope[@]}" is-enabled "$unit" 2>/dev/null)" == "disabled" ]]; then
+      continue
+    fi
+    info_log "Disabling $unit"
+    if ((${#scope[@]})); then
+      systemctl --user disable --now "$unit" >/dev/null 2>&1 || warn_log "Failed to disable $unit"
+    else
+      sudo systemctl disable --now "$unit" >/dev/null 2>&1 || warn_log "Failed to disable $unit"
+    fi
+  done
 }
 
 install_package () {
@@ -232,6 +258,17 @@ fi
 if [[ -f /proc/sys/fs/binfmt_misc/WSLInterop ]]; then
   info_log "WSL detected. Run \"wsl --shutdown\" to apply the settings when it's updated."
   ensure_symlink --sudo wsl.conf /etc/wsl.conf
+
+  # Trim boot time: WSL waits only ~19s for the uid 1000 user session, otherwise
+  # it logs "Failed to start the systemd user session".
+  ensure_symlink --sudo systemd/journald-size.conf /etc/systemd/journald.conf.d/90-size.conf
+  # Let docker.socket start dockerd on demand (~15s off boot).
+  if systemctl is-enabled docker.socket >/dev/null 2>&1; then
+    disable_unit docker.service
+  fi
+  # Crash reporting and telemetry are not needed here.
+  disable_unit apport.service apport-autoreport.timer apport-autoreport.path apport-forward.socket
+  disable_unit --user ubuntu-insights-collect.timer ubuntu-insights-upload.timer
   # appendWindowsPath is false, so manually set symlink for launching windows apps
   # (vscode only, at the time of writing)
   if [[ -f "/mnt/c/Users/$USER/AppData/Local/Programs/Microsoft VS Code/bin/code" ]]; then
