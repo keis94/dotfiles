@@ -1,0 +1,4 @@
+{
+  "cli.enter": ["ctrl+j", "ctrl+enter"],
+  "prompt.insert_newline": ["enter", "shift+enter", "alt+enter"]
+}

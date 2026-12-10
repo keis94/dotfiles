@@ -17,6 +17,8 @@ DOTFILES=(
   "nvim $HOME/.config/nvim"
   "claude/scripts/statusline.sh $HOME/.claude/scripts/statusline.sh"
   "claude/keybindings.json $HOME/.claude/keybindings.json"
+  "antigravity/scripts/statusline.sh $HOME/.gemini/antigravity-cli/scripts/statusline.sh"
+  "antigravity/keybindings.json $HOME/.gemini/antigravity-cli/keybindings.json"
 )
 
 is_missing () {
@@ -235,6 +237,24 @@ fi
 # Codex CLI settings (config.toml is owned by Codex; merge managed keys in)
 info_log "Enable dotfiles-managed Codex CLI settings"
 uv run --with tomlkit python3 codex/merge-config.py codex/config.toml "$HOME/.codex/config.toml"
+
+# Antigravity CLI statusline (script is symlinked above; settings.json is owned
+# by the CLI, so only the statusLine key is merged in. Keep the 0600 mode the
+# CLI writes it with.)
+info_log "Enable dotfiles-managed Antigravity CLI statusline"
+AGY_SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
+AGY_STATUSLINE_CMD="bash $HOME/.gemini/antigravity-cli/scripts/statusline.sh"
+mkdir -p "$(dirname "$AGY_SETTINGS")"
+if [[ -f "$AGY_SETTINGS" ]]; then
+  AGY_SETTINGS_TMP=$(mktemp)
+  jq --arg cmd "$AGY_STATUSLINE_CMD" \
+    '.statusLine = {type: "command", command: $cmd}' "$AGY_SETTINGS" > "$AGY_SETTINGS_TMP" \
+    && mv "$AGY_SETTINGS_TMP" "$AGY_SETTINGS"
+else
+  jq -n --arg cmd "$AGY_STATUSLINE_CMD" \
+    '{statusLine: {type: "command", command: $cmd}}' > "$AGY_SETTINGS"
+fi
+chmod 600 "$AGY_SETTINGS"
 
 # python
 if [[ "$(command -v python3)" != *"/.local/bin/"* ]]; then
