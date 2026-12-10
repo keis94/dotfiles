@@ -31,6 +31,19 @@ is_missing () {
   return 1
 }
 
+run_cmd () {
+  # bash 3.2 (macOS /bin/bash) fails on "${arr[@]}" for an empty array under
+  # `set -u`, so branch here instead of building an argv array.
+  local with_sudo="$1"
+  shift
+
+  if ((with_sudo)); then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
 ensure_symlink () {
   local with_sudo=0
 
@@ -56,16 +69,13 @@ ensure_symlink () {
   fi
 
   # If the target already exists (but isn't a symlink), back it up or delete it first.
-  local runner=()
-  ((with_sudo)) && runner=(sudo)
-
   if [[ -e "$dest" && ! -L "$dest" ]]; then
     echo "Warning: $dest already exists. Backing up to $dest.bak"
-    "${runner[@]}" mv "$dest" "${dest}.bak"
+    run_cmd "$with_sudo" mv "$dest" "${dest}.bak"
   fi
 
-  "${runner[@]}" mkdir -p "$(dirname "$dest")"
-  "${runner[@]}" ln -sfn "$src" "$dest"
+  run_cmd "$with_sudo" mkdir -p "$(dirname "$dest")"
+  run_cmd "$with_sudo" ln -sfn "$src" "$dest"
   info_log "Linked: $dest -> $src"
 }
 
@@ -89,8 +99,6 @@ install_file () {
 
   local src=$(realpath "$1")
   local dest="$2"
-  local runner=()
-  ((with_sudo)) && runner=(sudo)
 
   if [[ ! -L "$dest" ]] && cmp -s "$src" "$dest"; then
     return 0
@@ -98,13 +106,15 @@ install_file () {
 
   if [[ -L "$dest" ]]; then
     # install(1) would write through the symlink back into the repo.
-    "${runner[@]}" rm -f "$dest"
+    run_cmd "$with_sudo" rm -f "$dest"
   elif [[ -e "$dest" ]] && ! grep -q "Managed by dotfiles" "$dest" 2>/dev/null; then
     echo "Warning: $dest is not managed yet. Backing up to $dest.bak"
-    "${runner[@]}" cp -p "$dest" "${dest}.bak"
+    run_cmd "$with_sudo" cp -p "$dest" "${dest}.bak"
   fi
 
-  "${runner[@]}" install -D -m 644 "$src" "$dest"
+  # No `install -D`: BSD install (macOS) does not have it.
+  run_cmd "$with_sudo" mkdir -p "$(dirname "$dest")"
+  run_cmd "$with_sudo" install -m 644 "$src" "$dest"
   info_log "Installed: $dest <- $src"
 }
 
@@ -112,24 +122,23 @@ disable_unit () {
   # Skips units that are missing or already disabled.
   (($#)) || return 0
 
-  local scope=()
+  local user_mode=0
   if [[ "$1" == "--user" ]]; then
-    scope=(--user)
+    user_mode=1
     shift
   fi
 
   local unit
   for unit in "$@"; do
-    if ! systemctl "${scope[@]}" list-unit-files "$unit" >/dev/null 2>&1; then
-      continue
-    fi
-    if [[ "$(systemctl "${scope[@]}" is-enabled "$unit" 2>/dev/null)" == "disabled" ]]; then
-      continue
-    fi
-    info_log "Disabling $unit"
-    if ((${#scope[@]})); then
+    if ((user_mode)); then
+      systemctl --user list-unit-files "$unit" >/dev/null 2>&1 || continue
+      [[ "$(systemctl --user is-enabled "$unit" 2>/dev/null)" == "disabled" ]] && continue
+      info_log "Disabling $unit"
       systemctl --user disable --now "$unit" >/dev/null 2>&1 || warn_log "Failed to disable $unit"
     else
+      systemctl list-unit-files "$unit" >/dev/null 2>&1 || continue
+      [[ "$(systemctl is-enabled "$unit" 2>/dev/null)" == "disabled" ]] && continue
+      info_log "Disabling $unit"
       sudo systemctl disable --now "$unit" >/dev/null 2>&1 || warn_log "Failed to disable $unit"
     fi
   done
