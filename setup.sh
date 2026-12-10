@@ -69,6 +69,45 @@ ensure_symlink () {
   info_log "Linked: $dest -> $src"
 }
 
+install_file () {
+  # Copies instead of symlinking: /etc must not follow the working tree.
+  local with_sudo=0
+
+  while (($#)); do
+    case "$1" in
+      --sudo)    with_sudo=1; shift ;;
+      --)        shift; break ;;
+      -*)        echo "Unknown option: $1" >&2; return 2 ;;
+      *)         break ;;
+    esac
+  done
+
+  if (($# != 2)); then
+    echo "Usage: install_file [--sudo] -- <src> <dest>" >&2
+    return 2
+  fi
+
+  local src=$(realpath "$1")
+  local dest="$2"
+  local runner=()
+  ((with_sudo)) && runner=(sudo)
+
+  if [[ ! -L "$dest" ]] && cmp -s "$src" "$dest"; then
+    return 0
+  fi
+
+  if [[ -L "$dest" ]]; then
+    # install(1) would write through the symlink back into the repo.
+    "${runner[@]}" rm -f "$dest"
+  elif [[ -e "$dest" ]] && ! grep -q "Managed by dotfiles" "$dest" 2>/dev/null; then
+    echo "Warning: $dest is not managed yet. Backing up to $dest.bak"
+    "${runner[@]}" cp -p "$dest" "${dest}.bak"
+  fi
+
+  "${runner[@]}" install -D -m 644 "$src" "$dest"
+  info_log "Installed: $dest <- $src"
+}
+
 disable_unit () {
   # Skips units that are missing or already disabled.
   (($#)) || return 0
@@ -277,11 +316,11 @@ fi
 # WSL
 if [[ -f /proc/sys/fs/binfmt_misc/WSLInterop ]]; then
   info_log "WSL detected. Run \"wsl --shutdown\" to apply the settings when it's updated."
-  ensure_symlink --sudo wsl.conf /etc/wsl.conf
+  install_file --sudo wsl.conf /etc/wsl.conf
 
   # Trim boot time: WSL waits only ~19s for the uid 1000 user session, otherwise
   # it logs "Failed to start the systemd user session".
-  ensure_symlink --sudo systemd/journald-size.conf /etc/systemd/journald.conf.d/90-size.conf
+  install_file --sudo systemd/journald-size.conf /etc/systemd/journald.conf.d/90-size.conf
   # Let docker.socket start dockerd on demand (~15s off boot).
   if systemctl is-enabled docker.socket >/dev/null 2>&1; then
     disable_unit docker.service
