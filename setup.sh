@@ -122,19 +122,23 @@ disable_unit () {
   # Skips units that are missing or already disabled.
   (($#)) || return 0
 
-  local user_mode=0
-  if [[ "$1" == "--user" ]]; then
-    user_mode=1
+  # --global: user units enabled system-wide via /etc/systemd/user/*.wants.
+  # `systemctl --user disable` cannot remove those links; it just prints a note
+  # and exits 0, so the unit stays enabled.
+  local global_mode=0
+  if [[ "$1" == "--global" ]]; then
+    global_mode=1
     shift
   fi
 
   local unit
   for unit in "$@"; do
-    if ((user_mode)); then
+    if ((global_mode)); then
       systemctl --user list-unit-files "$unit" >/dev/null 2>&1 || continue
-      [[ "$(systemctl --user is-enabled "$unit" 2>/dev/null)" == "disabled" ]] && continue
+      [[ "$(systemctl --global is-enabled "$unit" 2>/dev/null)" == "disabled" ]] && continue
       info_log "Disabling $unit"
-      systemctl --user disable --now "$unit" >/dev/null 2>&1 || warn_log "Failed to disable $unit"
+      sudo systemctl --global disable "$unit" >/dev/null 2>&1 || warn_log "Failed to disable $unit"
+      systemctl --user stop "$unit" >/dev/null 2>&1 || true
     else
       systemctl list-unit-files "$unit" >/dev/null 2>&1 || continue
       [[ "$(systemctl is-enabled "$unit" 2>/dev/null)" == "disabled" ]] && continue
@@ -336,7 +340,7 @@ if [[ -f /proc/sys/fs/binfmt_misc/WSLInterop ]]; then
   fi
   # Crash reporting and telemetry are not needed here.
   disable_unit apport.service apport-autoreport.timer apport-autoreport.path apport-forward.socket
-  disable_unit --user ubuntu-insights-collect.timer ubuntu-insights-upload.timer
+  disable_unit --global ubuntu-insights-collect.timer ubuntu-insights-upload.timer
   # appendWindowsPath is false, so manually set symlink for launching windows apps
   # (vscode only, at the time of writing)
   if [[ -f "/mnt/c/Users/$USER/AppData/Local/Programs/Microsoft VS Code/bin/code" ]]; then
